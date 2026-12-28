@@ -1,0 +1,21 @@
+diff --git a/src/main/kotlin/org/koitharu/kotatsu/parsers/site/ru/grouple/GroupleParser.kt b/src/main/kotlin/org/koitharu/kotatsu/parsers/site/ru/grouple/GroupleParser.kt
+index 1a3abe9..8bc91e9 100644
+--- a/src/main/kotlin/org/koitharu/kotatsu/parsers/site/ru/grouple/GroupleParser.kt
++++ b/src/main/kotlin/org/koitharu/kotatsu/parsers/site/ru/grouple/GroupleParser.kt
+@@ -548,8 +548,14 @@ internal abstract class GroupleParser(
+     }
+ 
+     override suspend fun getPages(chapter: MangaChapter): List<MangaPage> {
+-        if (chapter.source != source && chapter.source is ParserMangaSource) { // handle redirects between websites
+-            return context.newParserInstance(chapter.source).getPages(chapter)
++        // Kototoro can wrap a JAR source. Its stable name survives the wrapper,
++        // while object equality may fail even for the current site.
++        if (chapter.source.name != source.name && chapter.source is ParserMangaSource) {
++            val target = context.newParserInstance(chapter.source)
++            check(target.source.name == chapter.source.name) {
++                "Grouple redirect resolved to the wrong source: ${target.source.name} instead of ${chapter.source.name}"
++            }
++            return target.getPages(chapter)
+         }
+         val url = chapter.url.toAbsoluteUrl(domain).toHttpUrl().newBuilder().setQueryParameter("mtr", "1").build()
+         val doc = webClient.httpGet(url).parseHtml()

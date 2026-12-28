@@ -1,0 +1,85 @@
+name: Kototoro source updates
+on:
+  schedule:
+    - cron: '27 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync.yml', 'kototoro/**']
+permissions:
+  contents: read
+concurrency:
+  group: kototoro-sync
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      revision: ${{ steps.sync.outputs.revision }}
+      sources: ${{ steps.sync.outputs.sources }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: sync
+        run: bash kototoro/sync.sh
+      - name: Verify the installed feed
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          entry, = json.load(open('index.min.json'))
+          jar = pathlib.Path('apk', entry['apk']).read_bytes()
+          assert hashlib.sha256(jar).hexdigest() == entry['sha256']
+          assert jar == pathlib.Path('dist/Kotatsu-Redo-Grouple.jar').read_bytes()
+          print(entry['version'],len(entry['sources']))
+          PY
+      - uses: actions/setup-java@v4
+        if: steps.sync.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build Android plugin and run Grouple tests
+        if: steps.sync.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          API_TOKEN: ${{ github.token }}
+        run: |
+          bash kototoro/build.sh
+          python3 kototoro/release.py kototoro/out --check
+      - uses: actions/upload-artifact@v4
+        if: steps.sync.outputs.changed == 'true'
+        with:
+          name: checked-jar
+          path: kototoro/out/
+          if-no-files-found: error
+          retention-days: 2
+  publish:
+    needs: check
+    if: needs.check.outputs.changed == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: checked-jar
+          path: kototoro/out
+      - name: Prepare versioned package and matching source code
+        env:
+          REV: ${{ needs.check.outputs.revision }}
+          SOURCES: ${{ needs.check.outputs.sources }}
+        run: |
+          bash kototoro/sync.sh "$REV"
+          test "$(git rev-parse "$(git write-tree):src/main")" = "$SOURCES"
+          python3 kototoro/release.py kototoro/out "$SOURCES" "$REV"
+          git add apk dist index.min.json kototoro/sources.tree kototoro/upstream.txt
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Update Kototoro sources from Kotatsu-Redo $REV"
+      - name: Publish atomically on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git -c credential.helper='!gh auth git-credential' push origin HEAD:main
